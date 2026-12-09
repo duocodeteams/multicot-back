@@ -102,6 +102,7 @@ def emit_universal_voucher(
     return_date: date,
     trip_type: str,
     passengers: list[UniversalPassengerDraft],
+    seller_code: str = "",
     client: httpx.Client | None = None,
 ) -> UniversalVoucher:
     settings = get_settings()
@@ -111,12 +112,14 @@ def emit_universal_voucher(
         raise UniversalEmissionError(502, "Falta el convenio de Universal")
     if not organization_id.strip():
         raise UniversalEmissionError(400, "Falta la organización de Universal")
+    vendedor = seller_code.strip() or settings.universal_username
     coverage_end = universal_coverage_end(trip_type, departure_date, return_date)
     issued_on = date.today()
     request_body = {
         "lead_id": lead_id,
         "control_number": control_number,
         "organization_id": organization_id,
+        "seller_code": vendedor,
         "plan_name": plan_name,
         "destination": destination,
         "currency": currency,
@@ -132,6 +135,7 @@ def emit_universal_voucher(
         lead_id=lead_id,
         control_number=control_number,
         organization_id=organization_id.strip(),
+        seller_code=vendedor,
         plan_name=plan_name,
         destination=destination,
         currency=currency,
@@ -230,6 +234,7 @@ def _alta_envelope(
     lead_id: str,
     control_number: str,
     organization_id: str,
+    seller_code: str,
     plan_name: str,
     destination: str,
     currency: str,
@@ -252,7 +257,7 @@ def _alta_envelope(
         "</wsse:UsernameToken></wsse:Security></soapenv:Header><soapenv:Body>"
         "<cus:Alta_Voucher_Operation_Input><ua:UAAltaVoucheMinRequest><ua:DatosVoucher>"
         f"<ua:NroControl>{_xml(control_number)}</ua:NroControl>"
-        f"<ua:Vendedor>{_xml(username)}</ua:Vendedor>"
+        f"<ua:Vendedor>{_xml(seller_code)}</ua:Vendedor>"
         f"<ua:FechaEmision>{_soap_date(issued_on)}</ua:FechaEmision>"
         f"<ua:Destino>{_xml(destination)}</ua:Destino>"
         f"<ua:FechaVigencia>{_soap_date(departure_date)}</ua:FechaVigencia>"

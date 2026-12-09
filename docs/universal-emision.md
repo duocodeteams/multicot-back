@@ -84,15 +84,15 @@ La dirección y el contacto de emergencia se guardan en nuestra venta. Universal
 
 ## Organización de la agencia
 
-El RowId de Siebel es uno por agencia. Se carga en la ficha de la agencia, no en el vendedor. El vendedor usa el de su agencia.
+El RowId de Siebel y el código de vendedor son uno por agencia. Se cargan en la ficha de la agencia, no en el vendedor de la plataforma. El vendedor de la plataforma usa los de su agencia.
 
 `PUT /v1/agencies/{id}/credentials/universal`
 
 ```json
-{ "organizacion_emisora": "1-CVOEAYQ" }
+{ "organizacion_emisora": "1-DXFJJOU", "vendedor": "TOMASINLUCIANO" }
 ```
 
-Si la agencia no tiene credencial, la cotización y la emisión usan `UNIVERSAL_ORGANIZACION_EMISORA`. Usuario y convenio siguen siendo los del servidor. `GET` y `DELETE` son los mismos de las credenciales de agencia.
+`organizacion_emisora` va en la cotización y en el alta. `vendedor` va solo en el alta. Si `vendedor` viene vacío, el alta usa el usuario SOAP. El código queda congelado en la venta al abrirla. Si la agencia no tiene credencial, la cotización y la emisión usan `UNIVERSAL_ORGANIZACION_EMISORA` y el usuario SOAP. Usuario y convenio siguen siendo los del servidor. `GET` y `DELETE` son los mismos de las credenciales de agencia.
 
 ## Estados
 

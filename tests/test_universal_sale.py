@@ -13,7 +13,11 @@ from sqlmodel import Session, SQLModel, create_engine, select
 
 import app.models  # noqa: F401
 from app.core.config import settings
-from app.credentials.service import resolve_universal_organization, upsert_agency_credential
+from app.credentials.service import (
+    resolve_universal_organization,
+    resolve_universal_seller,
+    upsert_agency_credential,
+)
 from app.models.agency import Agency, BillingFrequency, PaymentMethod, TaxCondition
 from app.models.company import Company
 from app.models.sale import EmissionStatus, Sale, SalePaymentStatus, Voucher
@@ -127,6 +131,7 @@ class UniversalChargeTest(TestCase):
             lead_id="LEAD-1",
             control_number="DYS-UA-1",
             organization_id=ORG,
+            seller_code="WSPRUEBAAR",
             plan_name="UNIVERSAL 100",
             destination="Territorio Nacional",
             currency="ARS",
@@ -150,7 +155,28 @@ class UniversalChargeTest(TestCase):
         self.assertIn("<ua:TipoDocumentoSolicitante>Otros</ua:TipoDocumentoSolicitante>", envelope)
         self.assertIn("<ua:PaisResidenciaSolicitante>ARGENTINA</ua:PaisResidenciaSolicitante>", envelope)
         self.assertIn(f"<ua:OrganizacionRegistradora>{ORG}</ua:OrganizacionRegistradora>", envelope)
+        self.assertIn("<ua:Vendedor>WSPRUEBAAR</ua:Vendedor>", envelope)
         self.assertNotIn("secret", envelope.split("Password")[0])
+        differentiated = _alta_envelope(
+            username="WSPRUEBAAR",
+            password="secret",
+            convenio="1-CONVENIO",
+            lead_id="LEAD-1",
+            control_number="DYS-UA-1",
+            organization_id="1-DXFJJOU",
+            seller_code="TOMASINLUCIANO",
+            plan_name="UNIVERSAL 100",
+            destination="Europa",
+            currency="USD",
+            amount=Decimal("120.50"),
+            issued_on=date(2026, 11, 16),
+            departure_date=date(2026, 6, 20),
+            return_date=date(2026, 6, 27),
+            passengers=[],
+        )
+        self.assertIn("<wsse:Username>WSPRUEBAAR</wsse:Username>", differentiated)
+        self.assertIn("<ua:Vendedor>TOMASINLUCIANO</ua:Vendedor>", differentiated)
+        self.assertIn("<ua:OrganizacionRegistradora>1-DXFJJOU</ua:OrganizacionRegistradora>", differentiated)
 
     def test_multiviaje_ends_the_day_before_the_anniversary(self) -> None:
         self.assertEqual(
@@ -282,6 +308,8 @@ class UniversalSaleFlowTest(TestCase):
         self.assertEqual(sale.currency, "USD")
         self.assertEqual(sale.amount, Decimal("120.50"))
         self.assertEqual(sale.provider_context["organization_id"], ORG)
+        self.assertEqual(sale.provider_context["seller_code"], "")
+        self.assertEqual(resolve_universal_seller(self.session, self.owner), "")
         self.assertEqual(sale.provider_reference, "universal:LEAD-9")
 
     def test_agency_organization_replaces_the_server_one(self) -> None:
@@ -310,7 +338,7 @@ class UniversalSaleFlowTest(TestCase):
             self.session,
             agency.id,
             "universal",
-            {"organizacion_emisora": "1-AGENCIA"},
+            {"organizacion_emisora": "1-AGENCIA", "vendedor": "TOMASINLUCIANO"},
         )
 
         sale, _created = open_universal_sale(
@@ -322,7 +350,9 @@ class UniversalSaleFlowTest(TestCase):
         )
 
         self.assertEqual(resolve_universal_organization(self.session, self.owner), "1-AGENCIA")
+        self.assertEqual(resolve_universal_seller(self.session, self.owner), "TOMASINLUCIANO")
         self.assertEqual(sale.provider_context["organization_id"], "1-AGENCIA")
+        self.assertEqual(sale.provider_context["seller_code"], "TOMASINLUCIANO")
 
     def test_origin_outside_argentina_is_rejected(self) -> None:
         with self.assertRaises(SaleFlowError) as raised:
@@ -371,6 +401,7 @@ class UniversalSaleFlowTest(TestCase):
         emit.assert_called_once()
         kwargs = emit.call_args.kwargs
         self.assertEqual(kwargs["organization_id"], ORG)
+        self.assertEqual(kwargs["seller_code"], "")
         self.assertEqual(kwargs["plan_name"], "Master")
         self.assertEqual(kwargs["currency"], "ARS")
         self.assertEqual(kwargs["destination"], "Territorio Nacional")

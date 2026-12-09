@@ -14,7 +14,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.credentials.service import resolve_universal_organization
+from app.credentials.service import resolve_universal_organization, resolve_universal_seller
 from app.models.company import Company
 from app.models.plan import Plan
 from app.models.sale import (
@@ -778,6 +778,7 @@ def open_universal_sale(
         raise SaleFlowError(exc.status_code, exc.detail) from exc
 
     organization_id = resolve_universal_organization(session, user)
+    seller_code = resolve_universal_seller(session, user)
     if not organization_id:
         raise SaleFlowError(400, "Falta la organización de Universal")
     reference = f"universal:{lead_id}"
@@ -794,6 +795,7 @@ def open_universal_sale(
     context = {
         "lead_id": lead_id,
         "organization_id": organization_id,
+        "seller_code": seller_code,
         "destination": destination,
         "list_currency": currency,
         "amount_usd": str(quote.amount_usd),
@@ -1036,6 +1038,7 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
     context = dict(sale.provider_context or {})
     lead_id = str(context.get("lead_id") or "").strip()
     organization_id = str(context.get("organization_id") or "").strip()
+    seller_code = str(context.get("seller_code") or "").strip()
     destination = str(context.get("destination") or "").strip()
     if not lead_id or not organization_id or not destination:
         raise SaleFlowError(400, "La venta no tiene el lead de Universal")
@@ -1049,6 +1052,7 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
             lead_id=lead_id,
             control_number=f"DYS-UA-{sale.id}",
             organization_id=organization_id,
+            seller_code=seller_code,
             plan_name=str(context.get("product_name") or sale.plan_name).strip(),
             destination=destination,
             currency=sale.currency,
@@ -1102,7 +1106,7 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
         number=result.number[:80],
         url=_public_voucher_pdf_url(sale.id or 0)[:2000],
         status=VoucherStatus.ISSUED.value,
-        provider_data={"organization_id": organization_id},
+        provider_data={"organization_id": organization_id, "seller_code": seller_code},
     )
     session.add(voucher)
     _add_attempt(

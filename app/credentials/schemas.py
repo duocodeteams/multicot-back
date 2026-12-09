@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CardinalCredentials(BaseModel):
@@ -14,9 +14,15 @@ class CardinalCredentialWrite(BaseModel):
 
 
 class UniversalCredentialWrite(BaseModel):
-    """RowId de Siebel. Usuario y convenio siguen siendo los del servidor."""
+    """RowId de Siebel y código de vendedor. Usuario y convenio siguen en el servidor."""
 
     organizacion_emisora: str = Field(min_length=1, max_length=40)
+    vendedor: str = Field(default="", max_length=40)
+
+    @field_validator("vendedor")
+    @classmethod
+    def _clean_seller(cls, value: str) -> str:
+        return value.strip()
 
 
 CREDENTIAL_WRITES: dict[str, type[BaseModel]] = {
