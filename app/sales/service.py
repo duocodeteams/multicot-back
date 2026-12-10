@@ -58,10 +58,14 @@ from app.services.companies.inter_assist_catalog import (
 from app.services.companies.universal_emission import (
     UniversalEmissionError,
     UniversalPassengerDraft,
-    emit_universal_voucher,
     fetch_universal_voucher_pdf,
+    fetch_universal_voucher_state,
+    open_universal_charge,
+    refresh_universal_charge_link,
     retire_universal_lead,
     universal_charge,
+    universal_charge_confirmed,
+    universal_link_expired,
 )
 from app.services.companies.inter_assist_emission import (
     InterAssistClientDraft,
@@ -96,6 +100,12 @@ _UNIVERSAL_SLUG = "universal"
 _SIMULATED_PAYMENT_METHOD = {
     "id": "simulated",
     "code": "SIMULATED",
+    "financing": [],
+}
+_UNIVERSAL_PAYMENT_METHOD = {
+    "id": "universal",
+    "code": "UNIVERSAL",
+    "name": "Pasarela Universal",
     "financing": [],
 }
 _LOCKED_STATUSES = {
@@ -900,7 +910,7 @@ def set_universal_passengers(
     sale.emission_status = EmissionStatus.PASSENGERS_COMPLETE.value
     sale.updated_at = datetime.utcnow()
     context = dict(sale.provider_context or {})
-    context["payment_methods"] = [_SIMULATED_PAYMENT_METHOD]
+    context["payment_methods"] = [_UNIVERSAL_PAYMENT_METHOD]
     sale.provider_context = context
     flag_modified(sale, "provider_context")
     session.add(sale)
@@ -911,7 +921,7 @@ def set_universal_passengers(
         success=True,
         http_status=200,
         request_payload={"passengers": len(data.passengers)},
-        response_payload={"payment_methods": [_SIMULATED_PAYMENT_METHOD]},
+        response_payload={"payment_methods": [_UNIVERSAL_PAYMENT_METHOD]},
         error_message=None,
     )
     _commit(session)
@@ -925,84 +935,16 @@ def start_universal_payment(
     sale_id: int,
     data: PaymentStart,
 ) -> PaymentResponse:
-    """Abre un cobro simulado. Universal no cobra."""
+    """Crea el voucher pendiente y devuelve el link de Universal."""
     sale = _payable_universal_sale(session, user, sale_id)
     _check_return_urls(data)
     if sale.emission_status == EmissionStatus.ISSUED.value:
         raise SaleFlowError(409, "Esta venta ya está emitida")
-    existing = _pending_payment(session, sale.id or 0)
-    if existing is not None and existing.checkout_url:
-        return _payment_response(sale, existing.checkout_url, created=False)
-
-    checkout_url = data.return_url_pending.strip() or data.return_url_ok.strip()
-    payment = Payment(
-        sale_id=sale.id or 0,
-        provider=PaymentProvider.SIMULATED.value,
-        status=PaymentStatus.PENDING.value,
-        amount=sale.amount,
-        currency=sale.currency,
-        checkout_url=checkout_url[:2000],
-        external_id="simulated",
-        financing_id=None,
-        provider_data={"simulated": True},
-    )
-    session.add(payment)
-    sale.payment_status = SalePaymentStatus.PENDING.value
-    sale.updated_at = datetime.utcnow()
-    session.add(sale)
-    _add_attempt(
-        session,
-        sale,
-        step="process_payment",
-        success=True,
-        http_status=200,
-        request_payload={"provider": PaymentProvider.SIMULATED.value},
-        response_payload={"checkout_url": checkout_url},
-        error_message=None,
-    )
-    _commit(session)
-    session.refresh(sale)
-    return _payment_response(sale, checkout_url, created=True)
-
-
-def simulate_universal_payment(
-    session: Session,
-    user: User,
-    sale_id: int,
-    data: PaymentSimulate,
-) -> PaymentResponse:
-    sale = _owned_universal_sale(session, user, sale_id)
-    if sale.emission_status == EmissionStatus.ISSUED.value:
-        raise SaleFlowError(409, "Esta venta ya está emitida")
-    payment = _pending_or_latest_simulated_payment(session, sale.id or 0)
-    if payment is None:
-        raise SaleFlowError(409, "No hay un pago simulado para esta venta")
-    if data.result == "pending":
-        payment.status = PaymentStatus.PENDING.value
-        sale.payment_status = SalePaymentStatus.PENDING.value
-    elif data.result == "approved":
-        payment.status = PaymentStatus.APPROVED.value
-        sale.payment_status = SalePaymentStatus.APPROVED.value
-    else:
-        payment.status = PaymentStatus.REJECTED.value
-        sale.payment_status = SalePaymentStatus.REJECTED.value
-    payment.updated_at = datetime.utcnow()
-    sale.updated_at = datetime.utcnow()
-    session.add(payment)
-    session.add(sale)
-    _add_attempt(
-        session,
-        sale,
-        step="simulate_payment",
-        success=True,
-        http_status=200,
-        request_payload={"result": data.result},
-        response_payload={"payment_status": sale.payment_status},
-        error_message=None,
-    )
-    _commit(session)
-    session.refresh(sale)
-    return _payment_response(sale, payment.checkout_url, created=False)
+    context = dict(sale.provider_context or {})
+    voucher_number = str(context.get("voucher_number") or "").strip()
+    if voucher_number:
+        return _resume_universal_payment(session, sale, voucher_number)
+    return _open_universal_payment(session, sale)
 
 
 def confirm_universal_payment(
@@ -1014,22 +956,85 @@ def confirm_universal_payment(
     return _confirm_universal_sale(session, sale)
 
 
+def confirm_universal_payment_from_notification(
+    session: Session,
+    sale_id: int,
+    notice: dict | None = None,
+) -> PaymentConfirmResponse:
+    """Aviso de Universal. El estado se confirma consultando el voucher."""
+    sale = session.get(Sale, sale_id)
+    if sale is None:
+        raise SaleFlowError(404, "No encontramos esa venta")
+    company = session.get(Company, sale.company_id)
+    if company is None or company.slug != _UNIVERSAL_SLUG:
+        raise SaleFlowError(400, "Esta venta no es de Universal")
+    context = dict(sale.provider_context or {})
+    stored_number = str(context.get("voucher_number") or "").strip()
+    payload = notice or {}
+    control = str(payload.get("NroControl") or "").strip()
+    number = str(payload.get("NroVoucher") or "").strip()
+    expected = f"DYS-UA-{sale.id}"
+    if control and control != expected:
+        raise SaleFlowError(409, "El aviso no corresponde a esta venta")
+    if number and stored_number and number != stored_number:
+        raise SaleFlowError(409, "El aviso no corresponde a esta venta")
+    return _confirm_universal_sale(session, sale)
+
+
 def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmResponse:
     if sale.emission_status == EmissionStatus.ISSUED.value:
         return _confirm_response(
             sale, True, _voucher_for(session, sale.id or 0), company_slug=_UNIVERSAL_SLUG
         )
+    if sale.payment_status == SalePaymentStatus.NOT_STARTED.value:
+        raise SaleFlowError(409, "El pago de esta venta no está iniciado")
     if sale.payment_status == SalePaymentStatus.REJECTED.value:
         raise SaleFlowError(409, "El pago de esta venta fue rechazado")
-    if sale.payment_status == SalePaymentStatus.PENDING.value:
-        return _confirm_response(sale, False, None, company_slug=_UNIVERSAL_SLUG)
-    if sale.payment_status != SalePaymentStatus.APPROVED.value:
+    context = dict(sale.provider_context or {})
+    voucher_number = str(context.get("voucher_number") or "").strip()
+    organization_id = str(context.get("organization_id") or "").strip()
+    if not voucher_number or not organization_id:
         raise SaleFlowError(409, "El pago de esta venta no está iniciado")
-    if _approved_simulated_payment(session, sale.id or 0) is None:
-        raise SaleFlowError(409, "No hay un pago aprobado para esta venta")
+    try:
+        state = fetch_universal_voucher_state(
+            voucher_number=voucher_number,
+            organization_id=organization_id,
+            control_number=f"DYS-UA-{sale.id}",
+        )
+    except UniversalEmissionError as exc:
+        _raise_universal_error(session, sale, "confirm_payment", exc)
+    if not universal_charge_confirmed(state):
+        _add_attempt(
+            session,
+            sale,
+            step="confirm_payment",
+            success=True,
+            http_status=state.status_code,
+            request_payload={"voucher_number": voucher_number},
+            response_payload=state.response_body,
+            error_message=None,
+        )
+        _commit(session)
+        return _confirm_response(sale, False, None, company_slug=_UNIVERSAL_SLUG)
+    voucher = _issue_paid_universal_sale(session, sale, voucher_number)
+    _add_attempt(
+        session,
+        sale,
+        step="confirm_payment",
+        success=True,
+        http_status=state.status_code,
+        request_payload={"voucher_number": voucher_number},
+        response_payload=state.response_body,
+        error_message=None,
+    )
+    _commit(session)
+    session.refresh(sale)
+    return _confirm_response(sale, True, voucher, company_slug=_UNIVERSAL_SLUG)
+
+
+def _open_universal_payment(session: Session, sale: Sale) -> PaymentResponse:
     if sale.departure_date is None or not sale.trip_type:
         raise SaleFlowError(400, "La venta no tiene datos de viaje")
-
     passengers = session.exec(
         select(Passenger).where(Passenger.sale_id == sale.id).order_by(Passenger.id)
     ).all()
@@ -1042,17 +1047,12 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
     destination = str(context.get("destination") or "").strip()
     if not lead_id or not organization_id or not destination:
         raise SaleFlowError(400, "La venta no tiene el lead de Universal")
-
-    sale.emission_status = EmissionStatus.EMITTING.value
-    sale.updated_at = datetime.utcnow()
-    session.add(sale)
-    session.flush()
+    callback_url = _universal_callback_url(sale.id or 0)
     try:
-        result = emit_universal_voucher(
+        charge = open_universal_charge(
             lead_id=lead_id,
             control_number=f"DYS-UA-{sale.id}",
             organization_id=organization_id,
-            seller_code=seller_code,
             plan_name=str(context.get("product_name") or sale.plan_name).strip(),
             destination=destination,
             currency=sale.currency,
@@ -1060,68 +1060,242 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
             departure_date=sale.departure_date,
             return_date=sale.return_date or sale.departure_date,
             trip_type=sale.trip_type,
-            passengers=[
-                UniversalPassengerDraft(
-                    first_name=row.first_name,
-                    last_name=row.last_name,
-                    birth_date=row.birth_date,
-                    document_type=row.document_type,
-                    document_number=row.document_number,
-                    email=row.email,
-                )
-                for row in passengers
-            ],
+            passengers=[_universal_passenger(row) for row in passengers],
+            seller_code=seller_code,
+            callback_url=callback_url,
         )
     except UniversalEmissionError as exc:
         sale.emission_status = EmissionStatus.EMISSION_FAILED.value
         sale.updated_at = datetime.utcnow()
         session.add(sale)
-        _add_attempt(
-            session,
-            sale,
-            step="emit_sale",
-            success=False,
-            http_status=exc.http_status or exc.status_code,
-            request_payload=exc.request_body or {},
-            response_payload=exc.response_body or {"detail": exc.detail},
-            error_message=exc.detail,
-        )
-        _commit(session)
-        status = exc.status_code if exc.status_code < 500 else 502
-        raise SaleFlowError(status, exc.detail) from exc
-
+        _raise_universal_error(session, sale, "process_payment", exc)
+    link = _store_universal_link(charge.payment_link)
+    context["voucher_number"] = charge.number
+    context["payment_link"] = link
+    sale.provider_context = context
+    flag_modified(sale, "provider_context")
+    sale.emission_status = EmissionStatus.PASSENGERS_COMPLETE.value
+    sale.payment_status = SalePaymentStatus.PENDING.value
+    sale.updated_at = datetime.utcnow()
+    session.add(sale)
+    payment = Payment(
+        sale_id=sale.id or 0,
+        provider=PaymentProvider.UNIVERSAL_GATEWAY.value,
+        status=PaymentStatus.PENDING.value,
+        amount=sale.amount,
+        currency=sale.currency,
+        checkout_url=link,
+        external_id=charge.number[:80],
+        financing_id=None,
+        provider_data={"voucher_number": charge.number, "control_number": f"DYS-UA-{sale.id}"},
+    )
+    session.add(payment)
+    _add_attempt(
+        session,
+        sale,
+        step="process_payment",
+        success=True,
+        http_status=charge.status_code,
+        request_payload=charge.request_body,
+        response_payload={"voucher_number": charge.number, "checkout_url": link},
+        error_message=None,
+    )
     try:
         retire_universal_lead(lead_id)
     except UniversalEmissionError:
         logger.warning("universal baja lead failed sale_id=%s lead=%s", sale.id, lead_id)
+    _commit(session)
+    session.refresh(sale)
+    return _payment_response(sale, link, created=True)
 
+
+def _resume_universal_payment(session: Session, sale: Sale, voucher_number: str) -> PaymentResponse:
+    context = dict(sale.provider_context or {})
+    organization_id = str(context.get("organization_id") or "").strip()
+    existing = _pending_payment(session, sale.id or 0)
+    try:
+        state = fetch_universal_voucher_state(
+            voucher_number=voucher_number,
+            organization_id=organization_id,
+            control_number=f"DYS-UA-{sale.id}",
+        )
+    except UniversalEmissionError as exc:
+        if existing is not None and existing.checkout_url:
+            return _payment_response(sale, existing.checkout_url, created=False)
+        _raise_universal_error(session, sale, "process_payment", exc)
+    if universal_charge_confirmed(state):
+        _issue_paid_universal_sale(session, sale, voucher_number)
+        _commit(session)
+        raise SaleFlowError(409, "Esta venta ya está emitida")
+    if universal_link_expired(state):
+        link = _refresh_universal_link(session, sale, voucher_number)
+        return _payment_response(sale, link, created=False)
+    link = ""
+    if state.payments and state.payments[0].payment_link:
+        link = _store_universal_link(state.payments[0].payment_link)
+    elif existing is not None and existing.checkout_url:
+        link = existing.checkout_url
+    if not link:
+        link = _refresh_universal_link(session, sale, voucher_number)
+        return _payment_response(sale, link, created=False)
+    if existing is None:
+        existing = Payment(
+            sale_id=sale.id or 0,
+            provider=PaymentProvider.UNIVERSAL_GATEWAY.value,
+            status=PaymentStatus.PENDING.value,
+            amount=sale.amount,
+            currency=sale.currency,
+            checkout_url=link,
+            external_id=voucher_number[:80],
+            financing_id=None,
+            provider_data={"voucher_number": voucher_number},
+        )
+        session.add(existing)
+        sale.payment_status = SalePaymentStatus.PENDING.value
+        sale.updated_at = datetime.utcnow()
+        session.add(sale)
+        _commit(session)
+        session.refresh(sale)
+        return _payment_response(sale, link, created=False)
+    if existing.checkout_url != link:
+        existing.checkout_url = link
+        existing.updated_at = datetime.utcnow()
+        session.add(existing)
+        _commit(session)
+        session.refresh(sale)
+    return _payment_response(sale, link, created=False)
+
+
+def _refresh_universal_link(session: Session, sale: Sale, voucher_number: str) -> str:
+    context = dict(sale.provider_context or {})
+    organization_id = str(context.get("organization_id") or "").strip()
+    passengers = session.exec(
+        select(Passenger).where(Passenger.sale_id == sale.id).order_by(Passenger.id)
+    ).all()
+    email = next((row.email.strip() for row in passengers if row.email and row.email.strip()), "")
+    callback_url = _universal_callback_url(sale.id or 0)
+    try:
+        fresh = refresh_universal_charge_link(
+            voucher_number=voucher_number,
+            organization_id=organization_id,
+            email=email,
+            callback_url=callback_url,
+        )
+    except UniversalEmissionError as exc:
+        _raise_universal_error(session, sale, "refresh_payment", exc)
+    link = _store_universal_link(fresh)
+    payment = _pending_payment(session, sale.id or 0)
+    if payment is None:
+        payment = Payment(
+            sale_id=sale.id or 0,
+            provider=PaymentProvider.UNIVERSAL_GATEWAY.value,
+            status=PaymentStatus.PENDING.value,
+            amount=sale.amount,
+            currency=sale.currency,
+            checkout_url=link,
+            external_id=voucher_number[:80],
+            financing_id=None,
+            provider_data={"voucher_number": voucher_number},
+        )
+    else:
+        payment.checkout_url = link
+        payment.updated_at = datetime.utcnow()
+    session.add(payment)
+    context["payment_link"] = link
+    sale.provider_context = context
+    flag_modified(sale, "provider_context")
+    sale.payment_status = SalePaymentStatus.PENDING.value
+    sale.updated_at = datetime.utcnow()
+    session.add(sale)
+    _add_attempt(
+        session,
+        sale,
+        step="refresh_payment",
+        success=True,
+        http_status=200,
+        request_payload={"voucher_number": voucher_number},
+        response_payload={"checkout_url": link},
+        error_message=None,
+    )
+    _commit(session)
+    session.refresh(sale)
+    return link
+
+
+def _issue_paid_universal_sale(session: Session, sale: Sale, voucher_number: str) -> Voucher:
+    context = dict(sale.provider_context or {})
+    organization_id = str(context.get("organization_id") or "").strip()
+    seller_code = str(context.get("seller_code") or "").strip()
+    payment = _pending_payment(session, sale.id or 0)
+    if payment is not None:
+        payment.status = PaymentStatus.APPROVED.value
+        payment.updated_at = datetime.utcnow()
+        session.add(payment)
     sale.emission_status = EmissionStatus.ISSUED.value
     sale.payment_status = SalePaymentStatus.APPROVED.value
     sale.updated_at = datetime.utcnow()
     session.add(sale)
+    existing = _voucher_for(session, sale.id or 0)
+    if existing is not None:
+        return existing
     voucher = Voucher(
         sale_id=sale.id or 0,
         passenger_id=None,
-        external_id=result.number[:80],
-        number=result.number[:80],
+        external_id=voucher_number[:80],
+        number=voucher_number[:80],
         url=_public_voucher_pdf_url(sale.id or 0)[:2000],
         status=VoucherStatus.ISSUED.value,
         provider_data={"organization_id": organization_id, "seller_code": seller_code},
     )
     session.add(voucher)
+    session.flush()
+    return voucher
+
+
+def _universal_passenger(row: Passenger) -> UniversalPassengerDraft:
+    return UniversalPassengerDraft(
+        first_name=row.first_name,
+        last_name=row.last_name,
+        birth_date=row.birth_date,
+        document_type=row.document_type,
+        document_number=row.document_number,
+        email=row.email,
+    )
+
+
+def _universal_callback_url(sale_id: int) -> str:
+    base = get_settings().public_api_base_url.strip().rstrip("/")
+    if not base.lower().startswith(("https://", "http://")):
+        return ""
+    return f"{base}/v1/sales/{sale_id}/universal/payment-notification"
+
+
+def _store_universal_link(link: str) -> str:
+    cleaned = link.strip()
+    if len(cleaned) > 2000:
+        raise SaleFlowError(502, "El link de cobro de Universal es demasiado largo")
+    return cleaned
+
+
+def _raise_universal_error(
+    session: Session,
+    sale: Sale,
+    step: str,
+    exc: UniversalEmissionError,
+) -> None:
     _add_attempt(
         session,
         sale,
-        step="emit_sale",
-        success=True,
-        http_status=result.status_code,
-        request_payload=result.request_body,
-        response_payload={"voucher_number": result.number},
-        error_message=None,
+        step=step,
+        success=False,
+        http_status=exc.http_status or exc.status_code,
+        request_payload=exc.request_body or {},
+        response_payload=exc.response_body or {"detail": exc.detail},
+        error_message=exc.detail,
     )
     _commit(session)
-    session.refresh(sale)
-    return _confirm_response(sale, True, voucher, company_slug=_UNIVERSAL_SLUG)
+    status = exc.status_code if exc.status_code < 500 else 502
+    raise SaleFlowError(status, exc.detail) from exc
 
 
 def download_universal_voucher_pdf(
@@ -1162,6 +1336,8 @@ def _editable_universal_sale(session: Session, user: User, sale_id: int) -> Sale
         EmissionStatus.PASSENGERS_COMPLETE.value,
     ):
         raise SaleFlowError(409, "Esta venta no está lista para cargar pasajeros")
+    if str((sale.provider_context or {}).get("voucher_number") or "").strip():
+        raise SaleFlowError(409, "Esta venta ya tiene un voucher de Universal")
     return sale
 
 
@@ -1937,11 +2113,12 @@ def _payment_method_options(sale: Sale) -> list[PaymentMethodOption]:
         if not method_id:
             continue
         code = str(method.get("code") or "").strip().upper()
+        explicit_name = str(method.get("name") or "").strip()
         options.append(
             PaymentMethodOption(
                 id=method_id[:80],
                 code=code[:40],
-                name=PAYMENT_METHOD_NAMES.get(code, code)[:80],
+                name=(explicit_name or PAYMENT_METHOD_NAMES.get(code, code))[:80],
                 requires_financing=code in FINANCING_REQUIRED_CODES,
                 financing=_financing_options(method.get("financing")),
             )

@@ -1,6 +1,6 @@
 # Emisión Universal
 
-El panel cotiza como hasta ahora. Cuando el usuario elige un plan de Universal, abre una venta. El cobro es la misma pasarela simulada que Inter Assist. Universal emite el voucher recién cuando el pago está aprobado.
+El panel cotiza como hasta ahora. Cuando el usuario elige un plan de Universal, abre una venta. El cobro es la pasarela de Universal: el alta crea el voucher en pendiente y devuelve un link. La venta queda emitida cuando Universal confirma el pago.
 
 Hay un solo voucher para toda la venta. Cada pasajero viaja dentro de esa emisión.
 
@@ -8,15 +8,15 @@ Los campos de cada respuesta también están en `/docs`.
 
 ## Orden
 
-El mismo que Inter Assist:
-
 1. `POST /v1/quotes`.
 2. `POST /v1/sales`.
 3. `POST /v1/sales/{id}/passengers`.
-4. `POST /v1/sales/{id}/payment`.
-5. `POST /v1/sales/{id}/payment/simulate` con `{ "result": "pending" | "approved" | "rejected" }`.
-6. `POST /v1/sales/{id}/payment/confirm`.
-7. `GET /v1/sales/{id}` para retomar.
+4. `POST /v1/sales/{id}/payment`. La respuesta trae `checkout_url`: es el link de la pasarela de Universal. Hay que abrirlo. Universal no manda ese mail.
+5. `POST /v1/sales/{id}/payment/confirm` cuando el pasajero vuelve. Si el pago sigue pendiente, `payment_received` es `false`.
+6. Si el link venció, repetir el paso 4. La respuesta trae un link nuevo.
+7. `GET /v1/sales/{id}` para retomar. Mientras el pago está pendiente, `checkout_url` sigue disponible. El voucher aparece cuando la venta queda `issued`.
+
+`POST /v1/sales/{id}/payment/simulate` no aplica a Universal y responde 400.
 
 El PDF es `GET /v1/sales/{id}/voucher/pdf?lang=es`. `lang` acepta `es`, `en` o `pt`. Hay que pedirlo con el JWT y abrirlo como blob. Un `window.open` sin header falla.
 
@@ -70,17 +70,25 @@ Si el origen no es Argentina, la cotización no trae planes de Universal. No hac
 
 ## Pasajeros y pago
 
-El body de pasajeros, pago, simulación y confirmación es el de Inter Assist. El medio de pago es `simulated`.
+El body de pasajeros y de pago es el de las otras compañías. El medio de pago que devuelven los pasajeros es `universal` (`Pasarela Universal`). El `payment_method_id` del POST puede ser ese id.
 
 Documentos admitidos: `dni`, `passport`, `cuit`. El CUIT se informa a Universal como Otros.
 
 La dirección y el contacto de emergencia se guardan en nuestra venta. Universal recibe nombre, apellido, documento, nacimiento, email y residencia Argentina.
 
+`POST /v1/sales/{id}/payment` crea el voucher en Universal y deja la venta impaga, en `passengers_complete`, con pago `pending`. `checkout_url` es el link de la pasarela. El pasajero paga ahí. No se cargan datos de tarjeta en esta API.
+
+Si `PUBLIC_API_BASE_URL` está configurada, Universal avisa a `POST /v1/sales/{id}/universal/payment-notification` cuando el pago se confirma. Ese aviso no lleva firma: la API igual consulta el voucher antes de emitirlo. Sin esa URL, el panel se entera al llamar a confirm.
+
 ## Confirmar
 
-- Pago `approved`: `payment_received: true`, un `voucher_number` y `voucher_url`. La venta queda `issued`.
-- Pago `pending`: `payment_received: false`.
-- Pago `rejected`: 409.
+`POST /v1/sales/{id}/payment/confirm` consulta el voucher en Universal.
+
+- Voucher `Activo` y cobro `Confirmado`: `payment_received: true`, un `voucher_number` y `voucher_url`. La venta queda `issued`.
+- El link sigue vigente o está vencido: `payment_received: false`. Para un link vencido, volver a llamar a `POST /v1/sales/{id}/payment`.
+- El pago no se inició: 409.
+
+El PDF responde 409 hasta que la venta está `issued`.
 
 ## Organización de la agencia
 

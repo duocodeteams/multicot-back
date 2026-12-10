@@ -34,6 +34,7 @@ class PaymentProvider(str, enum.Enum):
     OMINT_GATEWAY = "omint_gateway"
     MERCADOPAGO = "mercadopago"
     SIMULATED = "simulated"
+    UNIVERSAL_GATEWAY = "universal_gateway"
 
 
 class PaymentStatus(str, enum.Enum):

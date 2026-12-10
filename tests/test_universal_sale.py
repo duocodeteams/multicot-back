@@ -26,26 +26,30 @@ from app.models.user import User, UserRole
 from app.quotations.schemas import QuoteRequest
 from app.sales.schemas import (
     PassengersCreate,
-    PaymentSimulate,
     PaymentStart,
     UniversalQuoteSnapshot,
 )
 from app.sales.service import (
     SaleFlowError,
     confirm_universal_payment,
+    confirm_universal_payment_from_notification,
     get_sale_for_user,
     open_universal_sale,
     set_universal_passengers,
-    simulate_universal_payment,
     start_universal_payment,
 )
 from app.services.companies.universal import UniversalQuoteProvider, universal_coverage_end
 from app.services.companies.universal_emission import (
+    UniversalCharge,
+    UniversalCollectedPayment,
     UniversalPassengerDraft,
-    UniversalVoucher,
+    UniversalVoucherState,
     _alta_envelope,
+    _cobro_envelope,
     document_type_name,
     universal_charge,
+    universal_charge_confirmed,
+    universal_link_expired,
 )
 
 ORG = "1-SELLER-ORG"
@@ -101,10 +105,51 @@ def _passengers(*, document_type: str = "dni") -> PassengersCreate:
 
 def _payment_start() -> PaymentStart:
     return PaymentStart(
-        payment_method_id="simulated",
+        payment_method_id="universal",
         return_url_ok="https://panel.example/ok",
         return_url_error="https://panel.example/error",
         return_url_pending="https://panel.example/pendiente",
+    )
+
+
+def _charge() -> UniversalCharge:
+    return UniversalCharge(
+        number="T417700001",
+        payment_link="https://pay.example/universal",
+        voucher_status="Pendiente",
+        status_code=200,
+        request_body={"lead_id": "LEAD-1"},
+        response_body={"voucher_number": "T417700001"},
+    )
+
+
+def _pending_state() -> UniversalVoucherState:
+    return UniversalVoucherState(
+        voucher_status="Pendiente",
+        voucher_sub_status="Pendiente de Cobro",
+        payments=[UniversalCollectedPayment("1", "Enviado", "https://pay.example/universal")],
+        status_code=200,
+        response_body={"voucher_status": "Pendiente"},
+    )
+
+
+def _paid_state() -> UniversalVoucherState:
+    return UniversalVoucherState(
+        voucher_status="Activo",
+        voucher_sub_status="Activo",
+        payments=[UniversalCollectedPayment("2", "Confirmado", "https://pay.example/universal")],
+        status_code=200,
+        response_body={"voucher_status": "Activo"},
+    )
+
+
+def _expired_state() -> UniversalVoucherState:
+    return UniversalVoucherState(
+        voucher_status="Pendiente",
+        voucher_sub_status="Pendiente de Cobro",
+        payments=[UniversalCollectedPayment("3", "Vencido", "https://pay.example/old")],
+        status_code=200,
+        response_body={"voucher_status": "Pendiente"},
     )
 
 
@@ -177,6 +222,75 @@ class UniversalChargeTest(TestCase):
         self.assertIn("<wsse:Username>WSPRUEBAAR</wsse:Username>", differentiated)
         self.assertIn("<ua:Vendedor>TOMASINLUCIANO</ua:Vendedor>", differentiated)
         self.assertIn("<ua:OrganizacionRegistradora>1-DXFJJOU</ua:OrganizacionRegistradora>", differentiated)
+
+    def test_charge_link_uses_the_seller_code_and_does_not_email_it(self) -> None:
+        envelope = _cobro_envelope(
+            username="WSPRUEBAAR",
+            password="secret",
+            convenio="1-CONVENIO",
+            lead_id="LEAD-1",
+            control_number="DYS-UA-1",
+            organization_id="1-DXFJJOU",
+            seller_code="TOMASINLUCIANO",
+            plan_name="Master",
+            destination="Europa",
+            currency="USD",
+            amount=Decimal("120.50"),
+            issued_on=date(2026, 11, 16),
+            departure_date=date(2026, 6, 20),
+            return_date=date(2026, 6, 27),
+            passengers=[
+                UniversalPassengerDraft(
+                    first_name="Maria",
+                    last_name="Garcia",
+                    birth_date=date(1991, 3, 15),
+                    document_type="dni",
+                    document_number="30123456",
+                    email="maria@test.com",
+                )
+            ],
+            callback_url="https://api.ejemplo.com/v1/sales/1/universal/payment-notification",
+        )
+        self.assertIn("<wsse:Username>WSPRUEBAAR</wsse:Username>", envelope)
+        self.assertIn("<ua:Vendedor>TOMASINLUCIANO</ua:Vendedor>", envelope)
+        self.assertIn("<ua:CobroLink>Y</ua:CobroLink>", envelope)
+        self.assertIn("<ua:EnvioLink>N</ua:EnvioLink>", envelope)
+        self.assertIn("<ua:PostProcesoFlag>N</ua:PostProcesoFlag>", envelope)
+        self.assertIn("https://api.ejemplo.com/v1/sales/1/universal/payment-notification", envelope)
+        self.assertNotIn("EmailCobroLink", envelope)
+        pending = UniversalVoucherState(
+            voucher_status="Pendiente",
+            voucher_sub_status="Pendiente de Cobro",
+            payments=[UniversalCollectedPayment("1", "Enviado", "https://pay.example/1")],
+            status_code=200,
+            response_body={},
+        )
+        paid = UniversalVoucherState(
+            voucher_status="Activo",
+            voucher_sub_status="Activo",
+            payments=[UniversalCollectedPayment("2", "Confirmado", "https://pay.example/2")],
+            status_code=200,
+            response_body={},
+        )
+        active_without_payment = UniversalVoucherState(
+            voucher_status="Activo",
+            voucher_sub_status="Activo",
+            payments=[],
+            status_code=200,
+            response_body={},
+        )
+        expired = UniversalVoucherState(
+            voucher_status="Pendiente",
+            voucher_sub_status="Pendiente de Cobro",
+            payments=[UniversalCollectedPayment("3", "Vencido", "https://pay.example/3")],
+            status_code=200,
+            response_body={},
+        )
+        self.assertFalse(universal_charge_confirmed(pending))
+        self.assertTrue(universal_charge_confirmed(paid))
+        self.assertFalse(universal_charge_confirmed(active_without_payment))
+        self.assertTrue(universal_link_expired(expired))
+        self.assertFalse(universal_link_expired(pending))
 
     def test_multiviaje_ends_the_day_before_the_anniversary(self) -> None:
         self.assertEqual(
@@ -353,6 +467,14 @@ class UniversalSaleFlowTest(TestCase):
         self.assertEqual(resolve_universal_seller(self.session, self.owner), "TOMASINLUCIANO")
         self.assertEqual(sale.provider_context["organization_id"], "1-AGENCIA")
         self.assertEqual(sale.provider_context["seller_code"], "TOMASINLUCIANO")
+        set_universal_passengers(self.session, self.owner, sale.id, _passengers())
+        with (
+            patch("app.sales.service.open_universal_charge", return_value=_charge()) as opened,
+            patch("app.sales.service.retire_universal_lead"),
+        ):
+            start_universal_payment(self.session, self.owner, sale.id, _payment_start())
+        self.assertEqual(opened.call_args.kwargs["organization_id"], "1-AGENCIA")
+        self.assertEqual(opened.call_args.kwargs["seller_code"], "TOMASINLUCIANO")
 
     def test_origin_outside_argentina_is_rejected(self) -> None:
         with self.assertRaises(SaleFlowError) as raised:
@@ -365,7 +487,7 @@ class UniversalSaleFlowTest(TestCase):
             )
         self.assertEqual(raised.exception.status_code, 400)
 
-    def test_confirm_stores_one_voucher_for_the_sale(self) -> None:
+    def test_payment_link_waits_until_universal_confirms(self) -> None:
         sale, _created = open_universal_sale(
             self.session,
             self.owner,
@@ -375,47 +497,106 @@ class UniversalSaleFlowTest(TestCase):
         )
         self.assertEqual(sale.currency, "ARS")
         self.assertEqual(sale.amount, Decimal("150000.00"))
-        set_universal_passengers(self.session, self.owner, sale.id, _passengers(document_type="cuit"))
-        start_universal_payment(self.session, self.owner, sale.id, _payment_start())
-        simulate_universal_payment(
-            self.session,
-            self.owner,
-            sale.id,
-            PaymentSimulate(result="approved"),
+        passengers = set_universal_passengers(
+            self.session, self.owner, sale.id, _passengers(document_type="cuit")
         )
-        issued = UniversalVoucher(
-            number="VCH-100",
-            status_code=200,
-            request_body={"lead_id": "LEAD-1", "currency": "ARS"},
-            response_body={"voucher_number": "VCH-100"},
-        )
+        self.assertEqual(passengers.payment_methods[0].id, "universal")
+        self.assertEqual(passengers.payment_methods[0].name, "Pasarela Universal")
         with (
-            patch(
-                "app.sales.service.emit_universal_voucher",
-                return_value=issued,
-            ) as emit,
+            patch("app.sales.service.open_universal_charge", return_value=_charge()) as opened,
             patch("app.sales.service.retire_universal_lead") as retire,
         ):
-            confirmed = confirm_universal_payment(self.session, self.owner, sale.id)
+            started = start_universal_payment(self.session, self.owner, sale.id, _payment_start())
 
-        emit.assert_called_once()
-        kwargs = emit.call_args.kwargs
+        opened.assert_called_once()
+        kwargs = opened.call_args.kwargs
         self.assertEqual(kwargs["organization_id"], ORG)
         self.assertEqual(kwargs["seller_code"], "")
         self.assertEqual(kwargs["plan_name"], "Master")
         self.assertEqual(kwargs["currency"], "ARS")
         self.assertEqual(kwargs["destination"], "Territorio Nacional")
         self.assertEqual(kwargs["passengers"][0].document_type, "cuit")
+        base = settings.public_api_base_url.strip().rstrip("/")
+        expected_callback = (
+            f"{base}/v1/sales/{sale.id}/universal/payment-notification"
+            if base.lower().startswith(("https://", "http://"))
+            else ""
+        )
+        self.assertEqual(kwargs["callback_url"], expected_callback)
         retire.assert_called_once_with("LEAD-1")
+        self.assertEqual(started.checkout_url, "https://pay.example/universal")
+        self.assertEqual(started.payment_status, SalePaymentStatus.PENDING.value)
+        self.assertEqual(started.emission_status, EmissionStatus.PASSENGERS_COMPLETE.value)
+        stored_sale = self.session.get(Sale, sale.id)
+        self.assertEqual(stored_sale.provider_context["voucher_number"], "T417700001")
+        self.assertEqual(
+            self.session.exec(select(Voucher).where(Voucher.sale_id == sale.id)).all(),
+            [],
+        )
+
+        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_pending_state()):
+            waiting = confirm_universal_payment(self.session, self.owner, sale.id)
+        self.assertFalse(waiting.payment_received)
+        self.assertIsNone(waiting.voucher_number)
+
+        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()):
+            confirmed = confirm_universal_payment(self.session, self.owner, sale.id)
         self.assertTrue(confirmed.payment_received)
-        self.assertEqual(confirmed.voucher_number, "VCH-100")
+        self.assertEqual(confirmed.voucher_number, "T417700001")
         stored = self.session.exec(select(Voucher).where(Voucher.sale_id == sale.id)).all()
         self.assertEqual(len(stored), 1)
-        self.assertEqual(stored[0].number, "VCH-100")
         self.assertEqual(
             self.session.get(Sale, sale.id).emission_status,
             EmissionStatus.ISSUED.value,
         )
+
+    def test_expired_link_is_replaced(self) -> None:
+        sale, _created = open_universal_sale(
+            self.session, self.owner, "universal", "LEAD-LINK", _quote()
+        )
+        set_universal_passengers(self.session, self.owner, sale.id, _passengers())
+        with (
+            patch("app.sales.service.open_universal_charge", return_value=_charge()),
+            patch("app.sales.service.retire_universal_lead"),
+        ):
+            start_universal_payment(self.session, self.owner, sale.id, _payment_start())
+        with (
+            patch("app.sales.service.fetch_universal_voucher_state", return_value=_expired_state()),
+            patch(
+                "app.sales.service.refresh_universal_charge_link",
+                return_value="https://pay.example/new",
+            ) as refreshed,
+        ):
+            restarted = start_universal_payment(self.session, self.owner, sale.id, _payment_start())
+        refreshed.assert_called_once()
+        self.assertEqual(restarted.checkout_url, "https://pay.example/new")
+        self.assertFalse(restarted.created)
+
+    def test_notification_checks_the_control_and_confirms_the_voucher(self) -> None:
+        sale, _created = open_universal_sale(
+            self.session, self.owner, "universal", "LEAD-HOOK", _quote()
+        )
+        set_universal_passengers(self.session, self.owner, sale.id, _passengers())
+        with (
+            patch("app.sales.service.open_universal_charge", return_value=_charge()),
+            patch("app.sales.service.retire_universal_lead"),
+        ):
+            start_universal_payment(self.session, self.owner, sale.id, _payment_start())
+        with self.assertRaises(SaleFlowError) as raised:
+            confirm_universal_payment_from_notification(
+                self.session,
+                sale.id,
+                {"NroControl": "OTRO", "NroVoucher": "T417700001"},
+            )
+        self.assertEqual(raised.exception.status_code, 409)
+        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()):
+            confirmed = confirm_universal_payment_from_notification(
+                self.session,
+                sale.id,
+                {"NroControl": f"DYS-UA-{sale.id}", "NroVoucher": "T417700001", "EstadoVoucher": "Activo"},
+            )
+        self.assertTrue(confirmed.payment_received)
+        self.assertEqual(confirmed.voucher_number, "T417700001")
 
     def test_another_user_cannot_confirm(self) -> None:
         sale, _created = open_universal_sale(

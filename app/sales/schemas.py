@@ -231,7 +231,7 @@ class CatalogResponse(BaseModel):
 
 
 class PaymentStart(BaseModel):
-    """Omint: medio de AssignPassangers. Inter Assist (simulado): payment_method_id opcional."""
+    """Omint: medio de AssignPassangers. Universal: id universal. Inter Assist: simulado."""
 
     payment_method_id: str = Field(default="simulated", min_length=1, max_length=80)
     financing_id: str | None = Field(default=None, max_length=80)
