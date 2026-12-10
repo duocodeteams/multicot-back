@@ -19,6 +19,7 @@ from app.credentials.service import (
     list_agency_credentials,
     resolve_cardinal_credentials,
     resolve_universal_organization,
+    resolve_universal_seller,
     upsert_agency_credential,
 )
 from app.models.agency import Agency, BillingFrequency, PaymentMethod, TaxCondition
@@ -163,7 +164,7 @@ class AgencyCredentialTest(TestCase):
             self.session,
             self.agency.id,
             "universal",
-            {"organizacion_emisora": "1-AGENCIA"},
+            {"organizacion_emisora": "1-AGENCIA", "vendedor": " TOMASINLUCIANO "},
         )
         agency_user = self._user("universal-agencia@test.com", UserRole.AGENCY, self.agency.id)
         seller_user = self._user("universal-vendedor@test.com", UserRole.SELLER, None)
@@ -183,9 +184,12 @@ class AgencyCredentialTest(TestCase):
 
         self.assertEqual(resolve_universal_organization(self.session, agency_user), "1-AGENCIA")
         self.assertEqual(resolve_universal_organization(self.session, seller_user), "1-AGENCIA")
+        self.assertEqual(resolve_universal_seller(self.session, agency_user), "TOMASINLUCIANO")
+        self.assertEqual(resolve_universal_seller(self.session, seller_user), "TOMASINLUCIANO")
 
         delete_agency_credential(self.session, self.agency.id, "universal")
         self.assertEqual(resolve_universal_organization(self.session, seller_user), "1-SERVER")
+        self.assertEqual(resolve_universal_seller(self.session, seller_user), "")
 
     def test_omint_is_not_configurable(self) -> None:
         with self.assertRaises(CredentialServiceError) as raised:

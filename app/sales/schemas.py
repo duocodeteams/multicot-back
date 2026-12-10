@@ -325,7 +325,7 @@ class CatalogResponse(BaseModel):
 
 
 class PaymentStart(BaseModel):
-    """Omint: medio AssignPassangers. Terrawind: `nave`. Inter Assist: `mercadopago` o `payway`. New Travel: `new_travel`.
+    """Omint: medio AssignPassangers. Universal: id `universal`. Terrawind: `nave`. Inter Assist: `mercadopago` o `payway`. New Travel: `new_travel`.
 
     Payway exige `credit_card_id` (tarjeta de `payment_methods[].cards`) y
     `financing_id` con la cantidad de cuotas.

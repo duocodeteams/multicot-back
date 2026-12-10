@@ -1,6 +1,7 @@
 """Credenciales de agencia por compañía.
 
-Cardinal guarda guid y secreto. Universal guarda el RowId de Siebel.
+Cardinal guarda guid y secreto. Universal guarda el RowId de Siebel y,
+si lo hay, el código de vendedor.
 El resto, Omint incluido, sigue leyendo Settings. Una agencia sin fila usa
 las credenciales genéricas. Los vendedores usan la credencial de su agencia.
 """
@@ -154,27 +155,36 @@ def resolve_cardinal_credentials(session: Session, user: User | None) -> Cardina
 
 def resolve_universal_organization(session: Session, user: User | None) -> str:
     """RowId de la agencia. Si no tiene, el de UNIVERSAL_ORGANIZACION_EMISORA."""
+    return _universal_identity(session, user)[0]
+
+
+def resolve_universal_seller(session: Session, user: User | None) -> str:
+    """Código de vendedor de la agencia. Vacío significa el usuario SOAP."""
+    return _universal_identity(session, user)[1]
+
+
+def _universal_identity(session: Session, user: User | None) -> tuple[str, str]:
     fallback = get_settings().universal_organizacion_emisora.strip()
     agency_id = agency_id_for_user(session, user)
     if agency_id is None:
-        return fallback
+        return fallback, ""
     company = _company_by_slug(session, "universal")
     if company is None or company.id is None:
-        return fallback
+        return fallback, ""
     row = _find_credential(session, agency_id, company.id)
     if row is None or not row.active:
-        return fallback
+        return fallback, ""
     plain = decrypt_for_admin(row.payload_encrypted)
     if not plain:
         logger.error("Universal: no se pudo leer la credencial de la agencia %s", agency_id)
-        return ""
+        return "", ""
     try:
         data = json.loads(plain)
         parsed = UniversalCredentialWrite.model_validate(data)
     except (json.JSONDecodeError, ValidationError):
         logger.error("Universal: credencial inválida de la agencia %s", agency_id)
-        return ""
-    return parsed.organizacion_emisora.strip() or fallback
+        return "", ""
+    return parsed.organizacion_emisora.strip() or fallback, parsed.vendedor.strip()
 
 
 def agency_id_for_user(session: Session, user: User | None) -> int | None:

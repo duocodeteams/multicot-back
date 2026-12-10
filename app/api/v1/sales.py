@@ -50,12 +50,12 @@ from app.sales.service import (
     open_omint_sale,
     sale_to_response,
     confirm_universal_payment,
+    confirm_universal_payment_from_notification,
     download_universal_voucher_pdf,
     open_universal_sale,
     set_inter_assist_passengers,
     set_omint_passengers,
     set_universal_passengers,
-    simulate_universal_payment,
     start_universal_payment,
     simulate_inter_assist_payment,
     start_inter_assist_payment,
@@ -464,7 +464,7 @@ def start_payment(
     session: Annotated[Session, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> PaymentResponse:
-    """Abre el cobro. Omint usa su gateway; Inter Assist, Mercado Pago o Payway; Universal simula; Terrawind usa Nave."""
+    """Abre el cobro. Omint y Universal usan su pasarela. Inter Assist usa Mercado Pago o Payway. Terrawind usa Nave. New Travel usa su pasarela."""
     try:
         slug = _sale_company_slug(session, sale_id)
         if slug == _OMINT:
@@ -490,13 +490,11 @@ def simulate_payment(
     session: Annotated[Session, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> PaymentResponse:
-    """Mueve el pago simulado de Inter Assist o Universal a pending, approved o rejected."""
+    """Mueve el pago simulado de Inter Assist a pending, approved o rejected."""
     try:
         slug = _sale_company_slug(session, sale_id)
         if slug == _INTER_ASSIST:
             return simulate_inter_assist_payment(session, current_user, sale_id, data)
-        if slug == _UNIVERSAL:
-            return simulate_universal_payment(session, current_user, sale_id, data)
         raise SaleFlowError(400, "La simulación de pago no aplica a esta compañía")
     except SaleFlowError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -508,7 +506,7 @@ def confirm_payment(
     session: Annotated[Session, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> PaymentConfirmResponse:
-    """Confirma el pago y, si ya está aprobado, deja el voucher de la compañía."""
+    """Confirma el pago y, si ya está aprobado, deja el voucher de la compañía. Universal consulta el voucher."""
     try:
         slug = _sale_company_slug(session, sale_id)
         if slug == _OMINT:
@@ -575,6 +573,40 @@ async def omint_payment_notification(
     )
     try:
         return confirm_omint_payment_from_notification(session, sale_id)
+    except SaleFlowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+@router.post("/{sale_id}/universal/payment-notification", response_model=PaymentConfirmResponse)
+async def universal_payment_notification(
+    sale_id: int,
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+) -> PaymentConfirmResponse:
+    """Aviso de Universal. No exige login: lo llama el servidor de Universal.
+
+    El body trae NroVoucher, NroControl y los estados, sin firma. La venta sale
+    de la URL. Antes de marcar el pago, la API consulta el voucher.
+    """
+    raw = await request.body()
+    notice: dict = {}
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            notice = parsed
+    logger.info(
+        "universal payment notification sale_id=%s bytes=%s voucher=%s control=%s status=%s",
+        sale_id,
+        len(raw),
+        notice.get("NroVoucher"),
+        notice.get("NroControl"),
+        notice.get("EstadoVoucher"),
+    )
+    try:
+        return confirm_universal_payment_from_notification(session, sale_id, notice)
     except SaleFlowError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 

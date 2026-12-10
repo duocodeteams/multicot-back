@@ -35,6 +35,7 @@ class PaymentProvider(str, enum.Enum):
     MERCADOPAGO = "mercadopago"
     PAYWAY = "payway"
     SIMULATED = "simulated"
+    UNIVERSAL_GATEWAY = "universal_gateway"
     NAVE = "nave"
     NEW_TRAVEL_GATEWAY = "new_travel_gateway"
 
