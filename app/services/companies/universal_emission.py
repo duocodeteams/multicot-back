@@ -121,6 +121,12 @@ def document_type_name(document_type: str) -> str:
     return mapped
 
 
+def _seller_for_alta(seller_code: str) -> str:
+    """Código de la agencia. Si no tiene, UNIVERSAL_VENDEDOR. Si tampoco, el usuario SOAP."""
+    settings = get_settings()
+    return seller_code.strip() or settings.universal_vendedor.strip() or settings.universal_username
+
+
 def emit_universal_voucher(
     *,
     lead_id: str,
@@ -144,7 +150,7 @@ def emit_universal_voucher(
         raise UniversalEmissionError(502, "Falta el convenio de Universal")
     if not organization_id.strip():
         raise UniversalEmissionError(400, "Falta la organización de Universal")
-    vendedor = seller_code.strip() or settings.universal_username
+    vendedor = _seller_for_alta(seller_code)
     coverage_end = universal_coverage_end(trip_type, departure_date, return_date)
     issued_on = date.today()
     request_body = {
@@ -223,7 +229,7 @@ def open_universal_charge(
         raise UniversalEmissionError(400, "Falta la organización de Universal")
     if not plan_name.strip():
         raise UniversalEmissionError(400, "Falta el nombre de producto de Universal")
-    vendedor = seller_code.strip() or settings.universal_username
+    vendedor = _seller_for_alta(seller_code)
     coverage_end = universal_coverage_end(trip_type, departure_date, return_date)
     issued_on = date.today()
     request_body = {

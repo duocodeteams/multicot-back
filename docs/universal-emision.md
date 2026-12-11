@@ -100,7 +100,7 @@ El RowId de Siebel y el código de vendedor son uno por agencia. Se cargan en la
 { "organizacion_emisora": "1-DXFJJOU", "vendedor": "TOMASINLUCIANO" }
 ```
 
-`organizacion_emisora` va en la cotización y en el alta. `vendedor` va solo en el alta. Si `vendedor` viene vacío, el alta usa el usuario SOAP. El código queda congelado en la venta al abrirla. Si la agencia no tiene credencial, la cotización y la emisión usan `UNIVERSAL_ORGANIZACION_EMISORA` y el usuario SOAP. Usuario y convenio siguen siendo los del servidor. `GET` y `DELETE` son los mismos de las credenciales de agencia.
+`organizacion_emisora` va en la cotización y en el alta. `vendedor` va solo en el alta. Si `vendedor` viene vacío, el alta usa `UNIVERSAL_VENDEDOR`. El código de la agencia queda congelado en la venta al abrirla; el del entorno se resuelve al crear el voucher. Si la agencia no tiene credencial, la cotización y la emisión usan `UNIVERSAL_ORGANIZACION_EMISORA` y `UNIVERSAL_VENDEDOR`. Usuario y convenio siguen siendo los del servidor. `GET` y `DELETE` son los mismos de las credenciales de agencia.
 
 ## Estados
 

@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     universal_username: str = ""
     universal_password: str = ""
     universal_organizacion_emisora: str = ""
+    # Código de vendedor del alta cuando la agencia no cargó uno propio.
+    universal_vendedor: str = ""
     universal_convenio: str = ""
     universal_folleto: str = ""
     # Mapeos del orquestador (1-5 + trip_type) a los valores esperados por Universal.

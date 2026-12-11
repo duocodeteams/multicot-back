@@ -2,7 +2,7 @@
 
 Cada agencia puede tener su propia identidad en la API de una compañía. Hoy los formularios son Cardinal y Universal. El resto, Omint incluido, sigue con las credenciales genéricas del servidor.
 
-La cotización no cambia de contrato. `POST /v1/quotes` es el mismo. Si la agencia tiene credencial de Cardinal, esa cotización sale con su `agente_emisor_guid`. Si tiene credencial de Universal, cotización y emisión usan su RowId de Siebel y, si está cargado, su código de vendedor. Si no tiene, sale con el del servidor.
+La cotización no cambia de contrato. `POST /v1/quotes` es el mismo. Si la agencia tiene credencial de Cardinal, esa cotización sale con su `agente_emisor_guid`. Si tiene credencial de Universal, cotización y emisión usan su RowId de Siebel y, si está cargado, su código de vendedor. Si no tiene RowId, la cotización usa `UNIVERSAL_ORGANIZACION_EMISORA`. Si no tiene vendedor, el alta usa `UNIVERSAL_VENDEDOR`.
 
 La pantalla es solo para un admin, en la ficha de la agencia. La agencia y el vendedor no llaman estas rutas. El vendedor usa la credencial de su agencia sin verla.
 
@@ -67,7 +67,7 @@ La respuesta es el ítem guardado, con `uses_default: false` y `credentials` en 
 { "organizacion_emisora": "1-DXFJJOU", "vendedor": "TOMASINLUCIANO" }
 ```
 
-`organizacion_emisora` es el RowId de Siebel y es obligatorio. En la cotización sale como organización emisora y en el alta como organización registradora: para Universal son el mismo dato. `vendedor` es el código de productor del alta. Puede ir vacío o omitirse: en ese caso el alta manda el usuario SOAP. Usuario, contraseña y convenio no se cargan acá: siguen en el servidor. El PUT reemplaza todo lo guardado, así que hay que reenviar el RowId aunque solo cambie el vendedor. Un vendedor de la agencia usa esta credencial. `DELETE /v1/agencies/{id}/credentials/universal` vuelve al RowId `UNIVERSAL_ORGANIZACION_EMISORA` y al usuario SOAP como vendedor.
+`organizacion_emisora` es el RowId de Siebel y es obligatorio. En la cotización sale como organización emisora y en el alta como organización registradora: para Universal son el mismo dato. `vendedor` es el código de productor del alta. Puede ir vacío o omitirse: en ese caso el alta manda `UNIVERSAL_VENDEDOR`. Usuario, contraseña y convenio no se cargan acá: siguen en el servidor. El PUT reemplaza todo lo guardado, así que hay que reenviar el RowId aunque solo cambie el vendedor. Un vendedor de la agencia usa esta credencial. `DELETE /v1/agencies/{id}/credentials/universal` vuelve al RowId `UNIVERSAL_ORGANIZACION_EMISORA` y a `UNIVERSAL_VENDEDOR` como vendedor.
 
 ## Volver a las genéricas
 
