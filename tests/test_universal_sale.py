@@ -47,6 +47,7 @@ from app.services.companies.universal_emission import (
     _alta_envelope,
     _cobro_envelope,
     document_type_name,
+    open_universal_charge,
     universal_charge,
     universal_charge_confirmed,
     universal_link_expired,
@@ -258,6 +259,54 @@ class UniversalChargeTest(TestCase):
         self.assertIn("<ua:PostProcesoFlag>N</ua:PostProcesoFlag>", envelope)
         self.assertIn("https://api.ejemplo.com/v1/sales/1/universal/payment-notification", envelope)
         self.assertNotIn("EmailCobroLink", envelope)
+
+    def test_missing_seller_code_uses_the_env_default(self) -> None:
+        previous = (
+            settings.universal_username,
+            settings.universal_password,
+            settings.universal_convenio,
+            settings.universal_vendedor,
+        )
+        settings.universal_username = "WSBIANTAR"
+        settings.universal_password = "secret"
+        settings.universal_convenio = "1-CONVENIO"
+        settings.universal_vendedor = "VENDEDOR-DEFAULT"
+        captured: dict[str, str] = {}
+
+        def fake_post(_url, envelope, _action, client=None):
+            captured["envelope"] = envelope
+            return (
+                "<x><ErrorCode>00</ErrorCode><ErrorMsg>OK</ErrorMsg>"
+                "<NroVoucher>T1</NroVoucher><LinkCobro>https://pay.example</LinkCobro></x>",
+                200,
+            )
+
+        try:
+            with patch("app.services.companies.universal_emission._post", side_effect=fake_post):
+                open_universal_charge(
+                    lead_id="LEAD-1",
+                    control_number="DYS-UA-1",
+                    organization_id=ORG,
+                    plan_name="Master",
+                    destination="Europa",
+                    currency="USD",
+                    amount=Decimal("120.50"),
+                    departure_date=date(2026, 6, 20),
+                    return_date=date(2026, 6, 27),
+                    trip_type="unico_viaje",
+                    passengers=[],
+                    seller_code="",
+                )
+            self.assertIn("<ua:Vendedor>VENDEDOR-DEFAULT</ua:Vendedor>", captured["envelope"])
+            self.assertIn("<wsse:Username>WSBIANTAR</wsse:Username>", captured["envelope"])
+            self.assertNotIn("<ua:Vendedor>WSBIANTAR</ua:Vendedor>", captured["envelope"])
+        finally:
+            (
+                settings.universal_username,
+                settings.universal_password,
+                settings.universal_convenio,
+                settings.universal_vendedor,
+            ) = previous
         pending = UniversalVoucherState(
             voucher_status="Pendiente",
             voucher_sub_status="Pendiente de Cobro",

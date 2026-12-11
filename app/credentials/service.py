@@ -159,7 +159,7 @@ def resolve_universal_organization(session: Session, user: User | None) -> str:
 
 
 def resolve_universal_seller(session: Session, user: User | None) -> str:
-    """Código de vendedor de la agencia. Vacío significa el usuario SOAP."""
+    """Código de vendedor de la agencia. Vacío significa UNIVERSAL_VENDEDOR en el alta."""
     return _universal_identity(session, user)[1]
 
 
