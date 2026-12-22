@@ -42,12 +42,15 @@ from app.services.companies.universal import UniversalQuoteProvider, universal_c
 from app.services.companies.universal_emission import (
     UniversalCharge,
     UniversalCollectedPayment,
+    UniversalEmissionError,
     UniversalPassengerDraft,
     UniversalVoucherState,
     _alta_envelope,
     _cobro_envelope,
+    _portal_envelope,
     document_type_name,
     open_universal_charge,
+    query_universal_voucher_portal,
     universal_charge,
     universal_charge_confirmed,
     universal_link_expired,
@@ -256,9 +259,54 @@ class UniversalChargeTest(TestCase):
         self.assertIn("<ua:Vendedor>TOMASINLUCIANO</ua:Vendedor>", envelope)
         self.assertIn("<ua:CobroLink>Y</ua:CobroLink>", envelope)
         self.assertIn("<ua:EnvioLink>N</ua:EnvioLink>", envelope)
-        self.assertIn("<ua:PostProcesoFlag>N</ua:PostProcesoFlag>", envelope)
+        self.assertIn("<ua:PostProcesoFlag>Y</ua:PostProcesoFlag>", envelope)
+        self.assertIn("<ua:Tarifa>N</ua:Tarifa>", envelope)
+        self.assertIn("<ua:EnvioVoucherMail>N</ua:EnvioVoucherMail>", envelope)
         self.assertIn("https://api.ejemplo.com/v1/sales/1/universal/payment-notification", envelope)
         self.assertNotIn("EmailCobroLink", envelope)
+
+    def test_portal_query_asks_for_the_voucher_and_the_organization(self) -> None:
+        envelope = _portal_envelope(
+            username="WSPRUEBAAR",
+            password="secret",
+            voucher_number="T417700001",
+            organization_id=ORG,
+        )
+        self.assertIn("<cus:QueryVoucherPortalOper_Input>", envelope)
+        self.assertIn("<cus:VoucherNumber>T417700001</cus:VoucherNumber>", envelope)
+        self.assertIn(f"<cus:Organization>{ORG}</cus:Organization>", envelope)
+        self.assertIn("<wsse:Username>WSPRUEBAAR</wsse:Username>", envelope)
+
+    def test_portal_query_rejects_a_failed_response(self) -> None:
+        previous = (
+            settings.universal_username,
+            settings.universal_password,
+            settings.universal_convenio,
+        )
+        settings.universal_username = "WSPRUEBAAR"
+        settings.universal_password = "secret"
+        settings.universal_convenio = "1-CONVENIO"
+        try:
+            with patch(
+                "app.services.companies.universal_emission._post",
+                return_value=(
+                    "<x><Error_spcCode>01</Error_spcCode>"
+                    "<Error_spcMessage>Voucher no procesado</Error_spcMessage></x>",
+                    200,
+                ),
+            ):
+                with self.assertRaises(UniversalEmissionError) as raised:
+                    query_universal_voucher_portal(
+                        voucher_number="T417700001",
+                        organization_id=ORG,
+                    )
+            self.assertEqual(raised.exception.detail, "Voucher no procesado")
+        finally:
+            (
+                settings.universal_username,
+                settings.universal_password,
+                settings.universal_convenio,
+            ) = previous
 
     def test_missing_seller_code_uses_the_env_default(self) -> None:
         previous = (
@@ -583,13 +631,24 @@ class UniversalSaleFlowTest(TestCase):
             [],
         )
 
-        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_pending_state()):
+        with (
+            patch("app.sales.service.fetch_universal_voucher_state", return_value=_pending_state()),
+            patch("app.sales.service.query_universal_voucher_portal") as portal,
+        ):
             waiting = confirm_universal_payment(self.session, self.owner, sale.id)
+        portal.assert_not_called()
         self.assertFalse(waiting.payment_received)
         self.assertIsNone(waiting.voucher_number)
 
-        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()):
+        with (
+            patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()),
+            patch(
+                "app.sales.service.query_universal_voucher_portal",
+                return_value={"error_code": "00", "error": "Success", "status_code": 200},
+            ) as portal,
+        ):
             confirmed = confirm_universal_payment(self.session, self.owner, sale.id)
+        portal.assert_called_once_with(voucher_number="T417700001", organization_id=ORG)
         self.assertTrue(confirmed.payment_received)
         self.assertEqual(confirmed.voucher_number, "T417700001")
         stored = self.session.exec(select(Voucher).where(Voucher.sale_id == sale.id)).all()
@@ -638,12 +697,19 @@ class UniversalSaleFlowTest(TestCase):
                 {"NroControl": "OTRO", "NroVoucher": "T417700001"},
             )
         self.assertEqual(raised.exception.status_code, 409)
-        with patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()):
+        with (
+            patch("app.sales.service.fetch_universal_voucher_state", return_value=_paid_state()),
+            patch(
+                "app.sales.service.query_universal_voucher_portal",
+                return_value={"error_code": "00", "error": "Success", "status_code": 200},
+            ) as portal,
+        ):
             confirmed = confirm_universal_payment_from_notification(
                 self.session,
                 sale.id,
                 {"NroControl": f"DYS-UA-{sale.id}", "NroVoucher": "T417700001", "EstadoVoucher": "Activo"},
             )
+        portal.assert_called_once()
         self.assertTrue(confirmed.payment_received)
         self.assertEqual(confirmed.voucher_number, "T417700001")
 

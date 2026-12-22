@@ -84,11 +84,13 @@ Si `PUBLIC_API_BASE_URL` está configurada, Universal avisa a `POST /v1/sales/{i
 
 `POST /v1/sales/{id}/payment/confirm` consulta el voucher en Universal.
 
-- Voucher `Activo` y cobro `Confirmado`: `payment_received: true`, un `voucher_number` y `voucher_url`. La venta queda `issued`.
+- Voucher `Activo` y cobro `Confirmado`: la API completa la emisión con `QueryVoucherPortalOper` y recién entonces deja la venta `issued`. La respuesta trae `payment_received: true`, un `voucher_number` y `voucher_url`.
 - El link sigue vigente o está vencido: `payment_received: false`. Para un link vencido, volver a llamar a `POST /v1/sales/{id}/payment`.
 - El pago no se inició: 409.
 
-El PDF responde 409 hasta que la venta está `issued`.
+El alta de cobro manda `EnvioVoucherMail` en `N`, `Tarifa` en `N` y `PostProcesoFlag` en `Y`, para que Universal no deje el PDF en un proceso batch.
+
+El PDF responde 409 hasta que la venta está `issued`. Al pedirlo, la API vuelve a consultar `QueryVoucherPortalOper` y después obtiene el archivo con `SendReportOper`.
 
 ## Organización de la agencia
 

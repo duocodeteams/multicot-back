@@ -66,6 +66,7 @@ from app.services.companies.universal_emission import (
     fetch_universal_voucher_pdf,
     fetch_universal_voucher_state,
     open_universal_charge,
+    query_universal_voucher_portal,
     refresh_universal_charge_link,
     retire_universal_lead,
     universal_charge,
@@ -1105,6 +1106,7 @@ def _confirm_universal_sale(session: Session, sale: Sale) -> PaymentConfirmRespo
         )
         _commit(session)
         return _confirm_response(sale, False, None, company_slug=_UNIVERSAL_SLUG)
+    _complete_universal_emission(session, sale, voucher_number, organization_id)
     voucher = _issue_paid_universal_sale(session, sale, voucher_number)
     _add_attempt(
         session,
@@ -1213,6 +1215,7 @@ def _resume_universal_payment(session: Session, sale: Sale, voucher_number: str)
             return _payment_response(sale, existing.checkout_url, created=False)
         _raise_universal_error(session, sale, "process_payment", exc)
     if universal_charge_confirmed(state):
+        _complete_universal_emission(session, sale, voucher_number, organization_id)
         _issue_paid_universal_sale(session, sale, voucher_number)
         _commit(session)
         raise SaleFlowError(409, "Esta venta ya está emitida")
@@ -1309,6 +1312,32 @@ def _refresh_universal_link(session: Session, sale: Sale, voucher_number: str) -
     _commit(session)
     session.refresh(sale)
     return link
+
+
+def _complete_universal_emission(
+    session: Session,
+    sale: Sale,
+    voucher_number: str,
+    organization_id: str,
+) -> None:
+    """QueryVoucherPortal deja el voucher listo para el PDF."""
+    try:
+        portal = query_universal_voucher_portal(
+            voucher_number=voucher_number,
+            organization_id=organization_id,
+        )
+    except UniversalEmissionError as exc:
+        _raise_universal_error(session, sale, "complete_emission", exc)
+    _add_attempt(
+        session,
+        sale,
+        step="complete_emission",
+        success=True,
+        http_status=int(portal.get("status_code") or 200),
+        request_payload={"voucher_number": voucher_number},
+        response_payload={"error_code": portal.get("error_code"), "error": portal.get("error")},
+        error_message=None,
+    )
 
 
 def _issue_paid_universal_sale(session: Session, sale: Sale, voucher_number: str) -> Voucher:
@@ -1409,6 +1438,10 @@ def download_universal_voucher_pdf(
     if not organization_id:
         organization_id = str((sale.provider_context or {}).get("organization_id") or "").strip()
     try:
+        query_universal_voucher_portal(
+            voucher_number=voucher.number or "",
+            organization_id=organization_id,
+        )
         content = fetch_universal_voucher_pdf(voucher.number or "", organization_id, lang=lang)
     except UniversalEmissionError as exc:
         status = exc.status_code if exc.status_code < 500 else 502
