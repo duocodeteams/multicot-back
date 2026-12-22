@@ -30,6 +30,7 @@ _ALTA_ACTION = "document/http://siebel.com/CustomUI:Alta_Voucher_Operation"
 _COBRO_ACTION = "document/http://siebel.com/CustomUI:Alta_Voucher_GestionCobro_Oper"
 _LINK_ACTION = "document/http://siebel.com/CustomUI:SolicitudLinkCobroOper"
 _QUERY_ACTION = "document/http://siebel.com/CustomUI:queryVoucherLite"
+_PORTAL_ACTION = "document/http://siebel.com/CustomUI:QueryVoucherPortalOper"
 _BAJA_ACTION = "document/http://siebel.com/marketing/leads:LeadServiceRetireLead"
 _PDF_ACTION = "document.rpc/http://siebel.com/CustomUI:SendReportOper"
 _OK_MESSAGES = {"ok", "success"}
@@ -399,6 +400,39 @@ def universal_link_expired(state: UniversalVoucherState) -> bool:
     return _status_key(state.payments[0].status) == "vencido"
 
 
+def query_universal_voucher_portal(
+    *,
+    voucher_number: str,
+    organization_id: str,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Completa la emisión. Sin esta consulta Universal no deja listo el PDF."""
+    settings = _require_universal_settings()
+    if not voucher_number.strip() or not organization_id.strip():
+        raise UniversalEmissionError(400, "Falta el voucher de Universal")
+    envelope = _portal_envelope(
+        username=settings.universal_username,
+        password=settings.universal_password,
+        voucher_number=voucher_number.strip(),
+        organization_id=organization_id.strip(),
+    )
+    raw, status_code = _post(settings.universal_soap_url, envelope, _PORTAL_ACTION, client)
+    root = _parse_xml(raw)
+    error_code = _text(root, "Error_spcCode") or _text(root, "ErrorCode")
+    error = _text(root, "Error_spcMessage") or _text(root, "ErrorMsg")
+    if not _accepted(error_code, error):
+        exc = UniversalEmissionError(502, error or "Universal no completó la emisión del voucher")
+        exc.http_status = status_code
+        exc.response_body = {"error_code": error_code, "error": error, "body": raw[:4000]}
+        raise exc
+    return {
+        "error_code": error_code,
+        "error": error,
+        "voucher_number": voucher_number.strip(),
+        "status_code": status_code,
+    }
+
+
 def retire_universal_lead(lead_id: str, client: httpx.Client | None = None) -> None:
     """Da de baja el lead después de emitir. No deshace el voucher si falla."""
     settings = get_settings()
@@ -512,7 +546,7 @@ def _cobro_envelope(
         "<ua:PagoCtaCte>N</ua:PagoCtaCte>"
         f"<ua:Vendedor>{_xml(seller_code)}</ua:Vendedor>"
         f"<ua:Precio>{amount}</ua:Precio>"
-        "<ua:PostProcesoFlag>N</ua:PostProcesoFlag>"
+        "<ua:PostProcesoFlag>Y</ua:PostProcesoFlag>"
         f"<ua:NroControl>{_xml(control_number)}</ua:NroControl>"
         f"<ua:MonedaLista>{_xml(currency)}</ua:MonedaLista>"
         f"<ua:LeadId>{_xml(lead_id)}</ua:LeadId>"
@@ -523,6 +557,7 @@ def _cobro_envelope(
         f"<ua:Destino>{_xml(destination)}</ua:Destino>"
         f"<ua:Contrato>{_xml(convenio)}</ua:Contrato>"
         f"<ua:Canal>{_CHANNEL}</ua:Canal>"
+        "<ua:Tarifa>N</ua:Tarifa>"
         f"{solicitantes}"
         "<ua:DatosProducto>"
         f"<ua:NombreProducto>{_xml(plan_name)}</ua:NombreProducto>"
@@ -605,6 +640,29 @@ def _query_envelope(
         f"<cus:voucherNum>{_xml(voucher_number)}</cus:voucherNum>"
         f"<cus:controlNum>{_xml(control_number)}</cus:controlNum>"
         "</cus:queryVoucherLite_Input></soapenv:Body></soapenv:Envelope>"
+    )
+
+
+def _portal_envelope(
+    *,
+    username: str,
+    password: str,
+    voucher_number: str,
+    organization_id: str,
+) -> str:
+    return (
+        '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" '
+        'xmlns:cus="http://siebel.com/CustomUI">'
+        "<soapenv:Header>"
+        '<wsse:Security xmlns:wsse="http://schemas.xmlsoap.org/ws/2002/07/secext">'
+        '<wsse:UsernameToken xmlns:wsu="http://schemas.xmlsoap.org/ws/2002/07/utility">'
+        f"<wsse:Username>{_xml(username)}</wsse:Username>"
+        f'<wsse:Password Type="wsse:PasswordText">{_xml(password)}</wsse:Password>'
+        "</wsse:UsernameToken></wsse:Security></soapenv:Header><soapenv:Body>"
+        "<cus:QueryVoucherPortalOper_Input>"
+        f"<cus:VoucherNumber>{_xml(voucher_number)}</cus:VoucherNumber>"
+        f"<cus:Organization>{_xml(organization_id)}</cus:Organization>"
+        "</cus:QueryVoucherPortalOper_Input></soapenv:Body></soapenv:Envelope>"
     )
 
 
